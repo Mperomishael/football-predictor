@@ -1,0 +1,88 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: footiq-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: footiq
+      POSTGRES_USER: footiq
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-footiq_secret}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U footiq -d footiq"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: footiq-redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  prediction-service:
+    build:
+      context: ./prediction-service
+      dockerfile: Dockerfile
+    container_name: footiq-prediction
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: ${NODE_ENV:-development}
+      ALLOWED_ORIGINS: "http://localhost:3000"
+      SERVICE_SECRET: ${PREDICTION_SERVICE_SECRET:-change-me}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: footiq-frontend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://footiq:${POSTGRES_PASSWORD:-footiq_secret}@postgres:5432/footiq
+      REDIS_URL: redis://redis:6379
+      PREDICTION_SERVICE_URL: http://prediction-service:8000
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-me-access}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-refresh}
+      SERVICE_TOKEN: ${SERVICE_TOKEN:-change-me-service}
+      API_FOOTBALL_KEY: ${API_FOOTBALL_KEY}
+      THE_ODDS_API_KEY: ${THE_ODDS_API_KEY}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      NODE_ENV: ${NODE_ENV:-production}
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      prediction-service:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  default:
+    name: footiq-network

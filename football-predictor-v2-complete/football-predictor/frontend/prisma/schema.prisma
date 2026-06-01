@@ -1,0 +1,464 @@
+// ============================================================
+// FOOTBALL PREDICTOR v2 — PRISMA SCHEMA
+// Extended with historical learning, calibration, reliability
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── AUTH ────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  refreshTokens    RefreshToken[]
+  slipSessions     SlipSession[]
+  apiUsage         ApiUsageLog[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+enum UserRole { USER ADMIN SUPER_ADMIN }
+
+// ─── COMPETITION & TEAM ──────────────────────────────────────
+
+model Competition {
+  id            String   @id @default(cuid())
+  externalId    Int      @unique
+  name          String
+  country       String
+  logo          String?
+  season        Int
+  isBlacklisted Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  fixtures    Fixture[]
+  standings   Standing[]
+  reliability LeagueReliability?
+
+  @@index([externalId])
+  @@map("competitions")
+}
+
+model Team {
+  id         String   @id @default(cuid())
+  externalId Int      @unique
+  name       String
+  shortName  String?
+  logo       String?
+  country    String?
+  founded    Int?
+  venue      String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  homeFixtures Fixture[] @relation("HomeTeam")
+  awayFixtures Fixture[] @relation("AwayTeam")
+  injuries     Injury[]
+  standings    Standing[]
+
+  @@index([externalId])
+  @@map("teams")
+}
+
+// ─── FIXTURES ────────────────────────────────────────────────
+
+model Fixture {
+  id            String        @id @default(cuid())
+  externalId    Int           @unique
+  competitionId String
+  homeTeamId    String
+  awayTeamId    String
+  kickoffAt     DateTime
+  status        FixtureStatus @default(SCHEDULED)
+  homeScore     Int?
+  awayScore     Int?
+  htHomeScore   Int?
+  htAwayScore   Int?
+  venue         String?
+  referee       String?
+  round         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  competition     Competition       @relation(fields: [competitionId], references: [id])
+  homeTeam        Team              @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeam        Team              @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  prediction      Prediction?
+  odds            FixtureOdds[]
+  statistics      FixtureStatistics?
+  injuries        Injury[]
+  predictionItems PredictionItem[]  // items in slips referencing this fixture
+
+  @@index([kickoffAt])
+  @@index([externalId])
+  @@map("fixtures")
+}
+
+enum FixtureStatus {
+  SCHEDULED LIVE HT FINISHED POSTPONED CANCELLED ABANDONED
+}
+
+model FixtureStatistics {
+  id              String @id @default(cuid())
+  fixtureId       String @unique
+  homePossession  Float?
+  awayPossession  Float?
+  homeShots       Int?
+  awayShots       Int?
+  homeShotsTarget Int?
+  awayShotsTarget Int?
+  homeCorners     Int?
+  awayCorners     Int?
+  homeFouls       Int?
+  awayFouls       Int?
+  homeYellowCards Int?
+  awayYellowCards Int?
+  homeRedCards    Int?
+  awayRedCards    Int?
+  createdAt       DateTime @default(now())
+
+  fixture Fixture @relation(fields: [fixtureId], references: [id])
+
+  @@map("fixture_statistics")
+}
+
+model Standing {
+  id            String @id @default(cuid())
+  competitionId String
+  teamId        String
+  season        Int
+  rank          Int
+  points        Int
+  played        Int
+  won           Int
+  drawn         Int
+  lost          Int
+  goalsFor      Int
+  goalsAgainst  Int
+  goalDiff      Int
+  form          String?
+  updatedAt     DateTime @updatedAt
+
+  competition Competition @relation(fields: [competitionId], references: [id])
+  team        Team        @relation(fields: [teamId], references: [id])
+
+  @@unique([competitionId, teamId, season])
+  @@map("standings")
+}
+
+// ─── ODDS ────────────────────────────────────────────────────
+
+model FixtureOdds {
+  id        String     @id @default(cuid())
+  fixtureId String
+  bookmaker String
+  market    OddsMarket
+  homeOdds  Float?
+  drawOdds  Float?
+  awayOdds  Float?
+  over15    Float?
+  under15   Float?
+  over25    Float?
+  under25   Float?
+  over35    Float?
+  under35   Float?
+  over45    Float?
+  under45   Float?
+  bttsYes   Float?
+  bttsNo    Float?
+  dcHome    Float?   // Double Chance Home/Draw
+  dcAway    Float?   // Double Chance Away/Draw
+  dcHa      Float?   // Double Chance Home/Away
+  dnbHome   Float?   // Draw No Bet Home
+  dnbAway   Float?   // Draw No Bet Away
+  fetchedAt DateTime @default(now())
+
+  fixture Fixture @relation(fields: [fixtureId], references: [id])
+
+  @@index([fixtureId])
+  @@map("fixture_odds")
+}
+
+enum OddsMarket {
+  MATCH_WINNER GOALS_OVER_UNDER BOTH_TEAMS_SCORE
+  DOUBLE_CHANCE DRAW_NO_BET ASIAN_HANDICAP
+}
+
+// ─── INJURIES ────────────────────────────────────────────────
+
+model Injury {
+  id         String       @id @default(cuid())
+  fixtureId  String?
+  teamId     String
+  playerName String
+  position   String?
+  type       String?
+  reason     String?
+  status     InjuryStatus @default(DOUBTFUL)
+  returnDate DateTime?
+  createdAt  DateTime     @default(now())
+
+  fixture Fixture? @relation(fields: [fixtureId], references: [id])
+  team    Team     @relation(fields: [teamId], references: [id])
+
+  @@map("injuries")
+}
+
+enum InjuryStatus { QUESTIONABLE DOUBTFUL OUT SUSPENDED }
+
+// ─── PREDICTIONS (per-fixture analysis) ──────────────────────
+
+model Prediction {
+  id                   String   @id @default(cuid())
+  fixtureId            String   @unique
+  generatedAt          DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  engineVersion        String   @default("2.0")
+
+  // Market confidences (0-100)
+  over15Confidence     Float
+  over25Confidence     Float
+  over35Confidence     Float    @default(0)
+  under45Confidence    Float    @default(0)
+  bttsConfidence       Float
+  homeWinConfidence    Float
+  awayWinConfidence    Float
+  drawConfidence       Float
+  doubleChanceHDConf   Float
+  doubleChanceHAConf   Float
+  doubleChanceDAConf   Float
+  dnbHomeConfidence    Float
+  dnbAwayConfidence    Float
+  homeOver05Conf       Float    @default(0)  // Team over 0.5 goals
+  awayOver05Conf       Float    @default(0)
+  handicapConf         Float?
+  handicapLine         Float?
+
+  topPick              String
+  topPickConfidence    Float
+  topPickOdds          Float?
+  valueRating          Float?
+  safetyRating         Float    @default(0) // 0-100 safety score
+
+  predictedHomeGoals   Float?
+  predictedAwayGoals   Float?
+
+  // Weight breakdown
+  formWeight           Float
+  h2hWeight            Float
+  homeAwayWeight       Float
+  goalsWeight          Float
+  oddsWeight           Float
+  injuryWeight         Float
+  streakWeight         Float
+  leagueReliabilityW   Float    @default(0)
+
+  // Reasoning (human-readable insights)
+  reasoning            Json?    // array of reasoning strings
+
+  // Outcome
+  resolved             Boolean  @default(false)
+  correct              Boolean?
+  resolvedAt           DateTime?
+
+  fixture     Fixture        @relation(fields: [fixtureId], references: [id])
+  items       PredictionItem[]
+
+  @@index([generatedAt])
+  @@map("predictions")
+}
+
+// ─── SLIP SESSIONS (multi-slip generation) ───────────────────
+
+model SlipSession {
+  id              String      @id @default(cuid())
+  userId          String
+  engineMode      EngineMode
+  targetOdds      Float
+  numSlipsReq     Int
+  minConfidence   Float
+  allowedMarkets  String[]
+  excludedLeagues String[]
+  generatedAt     DateTime    @default(now())
+  safetyWarning   String?     // e.g. "Target odds too high for safe mode"
+
+  user  User   @relation(fields: [userId], references: [id])
+  slips Slip[]
+
+  @@map("slip_sessions")
+}
+
+model Slip {
+  id            String     @id @default(cuid())
+  sessionId     String
+  slipIndex     Int        // 1-of-N in the session
+  combinedOdds  Float
+  targetOdds    Float
+  targetReached Boolean
+  safetyScore   Float      // 0-100
+  diversityScore Float     // 0-100 (how different from other slips)
+  engineMode    EngineMode
+  status        SlipStatus @default(PENDING)
+  resolvedAt    DateTime?
+  wonLegs       Int?
+  totalLegs     Int?
+  createdAt     DateTime   @default(now())
+
+  session SlipSession      @relation(fields: [sessionId], references: [id])
+  items   PredictionItem[]
+
+  @@map("slips")
+}
+
+model PredictionItem {
+  id            String      @id @default(cuid())
+  slipId        String?
+  predictionId  String
+  fixtureId     String
+  market        String
+  selection     String
+  odds          Float
+  confidence    Float
+  safetyScore   Float       @default(0)
+  reasoning     String?
+  correlationRisk Float     @default(0) // 0-1, how correlated with other items
+  status        ItemStatus  @default(PENDING)
+  resolvedAt    DateTime?
+
+  slip       Slip?       @relation(fields: [slipId], references: [id])
+  prediction Prediction  @relation(fields: [predictionId], references: [id])
+  fixture    Fixture     @relation(fields: [fixtureId], references: [id])
+
+  @@map("prediction_items")
+}
+
+enum EngineMode  { SAFE BALANCED AGGRESSIVE }
+enum SlipStatus  { PENDING LIVE WON LOST VOID PARTIAL }
+enum ItemStatus  { PENDING LIVE WON LOST VOID PUSHED }
+
+// ─── LEAGUE RELIABILITY ──────────────────────────────────────
+
+model LeagueReliability {
+  id                   String   @id @default(cuid())
+  competitionId        String   @unique
+  season               Int
+  reliabilityScore     Float    @default(50) // 0-100
+  predictabilityScore  Float    @default(50)
+  avgGoalsPerGame      Float    @default(2.5)
+  over15Rate           Float    @default(0.80)
+  over25Rate           Float    @default(0.55)
+  bttsRate             Float    @default(0.50)
+  homeWinRate          Float    @default(0.45)
+  drawRate             Float    @default(0.28)
+  awayWinRate          Float    @default(0.27)
+  upsetFrequency       Float    @default(0.30) // % of games that "upset" the odds
+  varianceScore        Float    @default(0.50) // 0=stable, 1=volatile
+  totalMatches         Int      @default(0)
+  updatedAt            DateTime @updatedAt
+
+  competition Competition @relation(fields: [competitionId], references: [id])
+
+  @@map("league_reliability")
+}
+
+// ─── CONFIDENCE CALIBRATION ──────────────────────────────────
+
+model ConfidenceCalibration {
+  id                String   @id @default(cuid())
+  market            String
+  confidenceBucket  Int      // e.g. 70 = "70-75%" bucket
+  totalPredictions  Int      @default(0)
+  wonPredictions    Int      @default(0)
+  actualWinRate     Float    @default(0)
+  calibrationFactor Float    @default(1.0) // multiply raw confidence by this
+  updatedAt         DateTime @updatedAt
+
+  @@unique([market, confidenceBucket])
+  @@map("confidence_calibration")
+}
+
+// ─── MARKET PERFORMANCE ──────────────────────────────────────
+
+model MarketPerformance {
+  id           String   @id @default(cuid())
+  market       String   @unique
+  totalSlips   Int      @default(0)
+  wonSlips     Int      @default(0)
+  winRate      Float    @default(0)
+  avgOdds      Float    @default(0)
+  avgConfidence Float   @default(0)
+  roi          Float    @default(0) // (returns - stakes) / stakes * 100
+  streak       Int      @default(0) // positive = win streak, negative = loss streak
+  lastUpdated  DateTime @updatedAt
+
+  @@map("market_performance")
+}
+
+// ─── CONFIG ──────────────────────────────────────────────────
+
+model PredictionWeights {
+  id               String   @id @default(cuid())
+  recentFormWeight Float    @default(0.22)
+  h2hWeight        Float    @default(0.13)
+  homeAwayWeight   Float    @default(0.18)
+  goalsTrendWeight Float    @default(0.15)
+  oddsWeight       Float    @default(0.13)
+  injuryWeight     Float    @default(0.05)
+  streakWeight     Float    @default(0.05)
+  leagueReliabilityWeight Float @default(0.09)
+  isActive         Boolean  @default(true)
+  updatedAt        DateTime @updatedAt
+  updatedBy        String?
+
+  @@map("prediction_weights")
+}
+
+model ApiUsageLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  provider  String
+  endpoint  String
+  status    Int
+  latencyMs Int?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([createdAt])
+  @@map("api_usage_logs")
+}
+
+model SystemConfig {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("system_config")
+}
